@@ -1,12 +1,12 @@
 # Quorum Lab
 
-A minority leader accepts a write, then the network heals. That write must not appear in the committed history merely because it was accepted locally. The [seed-7 history](histories/demo.json) follows this case through a replacement election, crash/restart, suffix repair, and final convergence.
+A minority leader accepts a write, then the network heals. That write must not appear in the committed history just because the minority leader accepted it. The [seed-7 history](histories/demo.json) follows this case through a replacement election, crash/restart, suffix repair, and final convergence.
 
-`raft.Node.Propose` reports acceptance, not commitment. The committed prefix is a separate observation through `Status` or `Applied`. This distinction matters for any replicated control plane that coordinates model versions, routing rules, or worker assignments.
+`raft.Node.Propose` reports that a node accepted a command; it does not report commitment. You read the committed prefix separately through `Status` or `Applied`. A replicated control plane that coordinates model versions, routing rules, or worker assignments has to keep acceptance and commitment apart.
 
 ## Replay a partition
 
-An actual Go 1.23+ SDK is required; the recorded run used Go 1.25.1. There are no external modules.
+You need a Go 1.23+ SDK; the recorded run used Go 1.25.1. There are no external modules.
 
 ```bash
 go run ./cmd/quorumlab demo --output artifacts/partition.json
@@ -16,9 +16,9 @@ go vet ./...
 go build -o artifacts/quorumlab ./cmd/quorumlab
 ```
 
-The binary and `go run` use the same `demo|evaluate [--output PATH]` interface. Failed scenarios exit 1; invalid CLI/output failures exit 2. `make test GO=/path/to/real/go` also accepts an explicit SDK path.
+The binary and `go run` use the same `demo|evaluate [--output PATH]` interface. A failed scenario exits with 1; bad arguments, or a failure to encode or write the report, exit with 2. To use a specific SDK, pass its path to make: `make test GO=/path/to/real/go`.
 
-## Persistence before a reply
+## Protocol and persistence
 
 ```mermaid
 sequenceDiagram
@@ -35,11 +35,11 @@ sequenceDiagram
   C->>C: Check term vote prefix and history invariants
 ```
 
-Elections use randomized deadlines and last-term/last-index freshness. A leader writes a current-term no-op, replicates bounded batches, and commits only a current-term entry with majority evidence. Follower commit is bounded by the prefix verified in that append; a long local tail is not proof that the leader verified it. Per-peer sequence handling prevents old failures from undoing newer replication progress.
+Elections use randomized deadlines, and voters compare logs by last term, then last index. A new leader writes a no-op in its own term, replicates in bounded batches, and commits only a current-term entry that a majority has acknowledged. A follower commits only up to the last entry that the current append request verified; a longer local log does not mean the leader verified the extra entries. Per-peer sequence numbers keep a stale failure response from undoing newer replication progress.
 
-Nodes have one serialized owner. Static three- and five-member identities are persisted and cannot be replaced through a restart. `MemoryStore` is the simulator's crash-surviving model. `FileStore` actually writes a temporary whole-state file, syncs it, renames it, and syncs the directory. Checksums detect corruption; they do not authenticate a malicious rewrite. One process owns each file, with no cross-process file lock.
+Each node expects a single owner that serializes all calls into it. The store persists the static three- or five-member identity, and a restart cannot replace it. `MemoryStore` is the simulator's model of storage that survives a crash. `FileStore` writes the whole state to a temporary file, syncs it, renames it, and syncs the directory. Checksums detect corruption but do not authenticate a malicious rewrite. One process owns each file, and there is no cross-process file lock.
 
-## Trace the code
+## Code layout and results
 
 ```text
 raft/node.go                   elections, append repair and commit rules
@@ -53,6 +53,6 @@ raft_notes/                    persistence barriers and protocol findings
 scripts/check_protocol.py      optional unified repository checks
 ```
 
-The recorded exploration covers seeds 1-12 for each cluster size: 24 scenarios of 360 ticks, with partitions, 0-15% phase-specific loss, reordering, and restart. All 24 completed their expected commands, while no minority-only command committed. The [partition histories](raft_notes/partition-histories.md) retain the manifest hash, 52,780 safety observations, and transport counts. A safety observation is not a unique explored state, and the retained trace prefix is not a complete event log.
+The recorded exploration covers seeds 1-12 for each cluster size: 24 scenarios of 360 ticks, with partitions, 0-15% phase-specific loss, reordering, and restart. All 24 completed their expected commands, and no minority-only command committed. The [partition histories](raft_notes/partition-histories.md) record the manifest hash, 52,780 safety observations, and transport counts. A safety observation is not a unique explored state, and the saved trace holds only a prefix of the event log.
 
-Membership changes, snapshots, read-index/linearizable reads, real RPC, client deduplication, and external application transactions are outside this implementation. File tests exercise sync/rename/recovery but do not emulate power loss. Log, message, command, and tick budgets fail explicitly rather than silently dropping state. The [persistence and commit rules](raft_notes/persistence-and-commit.md) define those limits; [protocol regressions](raft_notes/protocol-regressions.md) describe the failures the tests guard against.
+This implementation does not include membership changes, snapshots, read-index/linearizable reads, a network RPC transport, client deduplication, or external application transactions. File tests exercise sync/rename/recovery but do not emulate power loss. Log, message, command, and tick budgets fail with an explicit error rather than silently dropping state. The [persistence and commit rules](raft_notes/persistence-and-commit.md) define those limits; [protocol regressions](raft_notes/protocol-regressions.md) describe the failures the tests guard against.
